@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { SelectQueryBuilder } from 'typeorm';
 import { Product } from '../../shared/entities/product.entity';
 import { ProductImage } from '../../shared/entities/product-image.entity';
 import { ProductRepository } from '../../shared/repositories/product.repository';
@@ -61,44 +62,44 @@ export class ProductService {
     const orderCol = query.orderBy === 'createdAt' ? 'product.createdAt' : 'product.name';
     const orderDir = query.order ?? 'ASC';
 
-    const qb = this._repo
-      .createQueryBuilder('product')
-      .leftJoinAndSelect('product.categories', 'category')
-      .leftJoinAndSelect('product.colors', 'color')
-      .leftJoinAndSelect('product.brand', 'brand')
-      .leftJoinAndSelect('product.taxType', 'taxType')
-      .leftJoinAndSelect('product.presentations', 'presentations')
-      .leftJoinAndSelect('presentations.unitOfMeasure', 'unitOfMeasure')
-      .leftJoinAndSelect('presentations.images', 'images')
-      .orderBy(orderCol, orderDir)
-      .addOrderBy('images.order', 'ASC')
-      .skip(skip)
-      .take(perPage);
+    // Plain joins (no select) used for counting + paginating distinct product ids.
+    // Selecting to-many relations here would multiply rows and break LIMIT/COUNT.
+    const applyFilters = (qb: SelectQueryBuilder<Product>): SelectQueryBuilder<Product> => {
+      if (query.search) {
+        qb.andWhere(
+          '(LOWER(product.name) LIKE LOWER(:search) OR LOWER(product.code) LIKE LOWER(:search) OR LOWER(brand.name) LIKE LOWER(:search) OR LOWER(category.name) LIKE LOWER(:search))',
+          { search: `%${query.search}%` },
+        );
+      }
+      if (query.categoryId) qb.andWhere('category.id = :categoryId', { categoryId: query.categoryId });
+      if (query.brandId) qb.andWhere('product.brandId = :brandId', { brandId: query.brandId });
+      if (query.taxTypeId) qb.andWhere('product.taxTypeId = :taxTypeId', { taxTypeId: query.taxTypeId });
+      if (query.unitOfMeasureId) qb.andWhere('unitOfMeasure.id = :unitOfMeasureId', { unitOfMeasureId: query.unitOfMeasureId });
+      return qb;
+    };
 
-    if (query.search) {
-      qb.andWhere(
-        '(LOWER(product.name) LIKE LOWER(:search) OR LOWER(product.code) LIKE LOWER(:search) OR LOWER(brand.name) LIKE LOWER(:search) OR LOWER(category.name) LIKE LOWER(:search))',
-        { search: `%${query.search}%` },
-      );
+    const baseJoins = (): SelectQueryBuilder<Product> =>
+      this._repo
+        .createQueryBuilder('product')
+        .leftJoin('product.categories', 'category')
+        .leftJoin('product.brand', 'brand')
+        .leftJoin('product.presentations', 'presentations')
+        .leftJoin('presentations.unitOfMeasure', 'unitOfMeasure');
+
+    const { itemCount, ids } = await this._paginateIds(
+      applyFilters(baseJoins()),
+      applyFilters(baseJoins()),
+      orderCol,
+      orderDir,
+      skip,
+      perPage,
+    );
+
+    let items: Product[] = [];
+    if (ids.length) {
+      items = await this._hydrateByIds(ids, orderCol, orderDir);
     }
 
-    if (query.categoryId) {
-      qb.andWhere('category.id = :categoryId', { categoryId: query.categoryId });
-    }
-
-    if (query.brandId) {
-      qb.andWhere('product.brandId = :brandId', { brandId: query.brandId });
-    }
-
-    if (query.taxTypeId) {
-      qb.andWhere('product.taxTypeId = :taxTypeId', { taxTypeId: query.taxTypeId });
-    }
-
-    if (query.unitOfMeasureId) {
-      qb.andWhere('unitOfMeasure.id = :unitOfMeasureId', { unitOfMeasureId: query.unitOfMeasureId });
-    }
-
-    const [items, itemCount] = await qb.getManyAndCount();
     const pageMeta = new PageMetaDto({ itemCount, pageOptionsDto: query });
     return new ResponsePaginationDto(items, pageMeta);
   }
@@ -111,7 +112,90 @@ export class ProductService {
     const orderCol = query.orderBy === 'createdAt' ? 'product.createdAt' : 'product.name';
     const orderDir = query.order ?? 'ASC';
 
-    const qb = this._repo
+    // Plain joins (no select) used for counting + paginating distinct product ids.
+    // Selecting to-many relations here would multiply rows and break LIMIT/COUNT.
+    const applyFilters = (qb: SelectQueryBuilder<Product>): SelectQueryBuilder<Product> => {
+      qb.where('product.isActive = :isActive', { isActive: true });
+      if (query.search) {
+        qb.andWhere(
+          '(LOWER(product.name) LIKE LOWER(:search) OR LOWER(product.code) LIKE LOWER(:search) OR LOWER(brand.name) LIKE LOWER(:search) OR LOWER(category.name) LIKE LOWER(:search))',
+          { search: `%${query.search}%` },
+        );
+      }
+      if (query.categoryId) qb.andWhere('category.id = :categoryId', { categoryId: query.categoryId });
+      if (query.brandId) qb.andWhere('product.brandId = :brandId', { brandId: query.brandId });
+      if (query.taxTypeId) qb.andWhere('product.taxTypeId = :taxTypeId', { taxTypeId: query.taxTypeId });
+      if (query.unitOfMeasureId) qb.andWhere('unitOfMeasure.id = :unitOfMeasureId', { unitOfMeasureId: query.unitOfMeasureId });
+      if (query.colorId) qb.andWhere('color.id = :colorId', { colorId: query.colorId });
+      if (query.isPromotion !== undefined) qb.andWhere('product.isPromotion = :isPromotion', { isPromotion: query.isPromotion });
+      return qb;
+    };
+
+    const baseJoins = (): SelectQueryBuilder<Product> =>
+      this._repo
+        .createQueryBuilder('product')
+        .leftJoin('product.categories', 'category')
+        .leftJoin('product.colors', 'color')
+        .leftJoin('product.brand', 'brand')
+        .leftJoin('product.presentations', 'presentations')
+        .leftJoin('presentations.unitOfMeasure', 'unitOfMeasure');
+
+    const { itemCount, ids } = await this._paginateIds(
+      applyFilters(baseJoins()),
+      applyFilters(baseJoins()),
+      orderCol,
+      orderDir,
+      skip,
+      perPage,
+    );
+
+    let items: Product[] = [];
+    if (ids.length) {
+      items = await this._hydrateByIds(ids, orderCol, orderDir);
+    }
+
+    const pageMeta = new PageMetaDto({ itemCount, pageOptionsDto: query });
+    return new ResponsePaginationDto(items, pageMeta);
+  }
+
+  /**
+   * Counts distinct products matching the filtered query and returns the page of
+   * product ids in order. Kept separate from entity hydration because mixing
+   * `take`/`skip` with `leftJoinAndSelect` of to-many relations makes TypeORM
+   * apply LIMIT/COUNT over the joined (multiplied) rows, yielding wrong totals.
+   */
+  private async _paginateIds(
+    countQb: SelectQueryBuilder<Product>,
+    idQb: SelectQueryBuilder<Product>,
+    orderCol: string,
+    orderDir: 'ASC' | 'DESC',
+    skip: number,
+    perPage: number,
+  ): Promise<{ itemCount: number; ids: number[] }> {
+    const countRow = await countQb
+      .select('COUNT(DISTINCT product.id)', 'count')
+      .getRawOne<{ count: string }>();
+    const itemCount = Number(countRow?.count ?? 0);
+
+    const idRows = await idQb
+      .select('product.id', 'id')
+      .addSelect(orderCol, 'orderval')
+      .distinct(true)
+      .orderBy('orderval', orderDir)
+      .offset(skip)
+      .limit(perPage)
+      .getRawMany<{ id: number }>();
+
+    return { itemCount, ids: idRows.map((r) => Number(r.id)) };
+  }
+
+  /** Loads the full product graph for the given ids, preserving page order. */
+  private _hydrateByIds(
+    ids: number[],
+    orderCol: string,
+    orderDir: 'ASC' | 'DESC',
+  ): Promise<Product[]> {
+    return this._repo
       .createQueryBuilder('product')
       .leftJoinAndSelect('product.categories', 'category')
       .leftJoinAndSelect('product.colors', 'color')
@@ -120,41 +204,11 @@ export class ProductService {
       .leftJoinAndSelect('product.presentations', 'presentations')
       .leftJoinAndSelect('presentations.unitOfMeasure', 'unitOfMeasure')
       .leftJoinAndSelect('presentations.images', 'images')
-      .where('product.isActive = :isActive', { isActive: true })
+      .whereInIds(ids)
       .orderBy(orderCol, orderDir)
       .addOrderBy('presentations.priceSale', 'DESC', 'NULLS LAST')
       .addOrderBy('images.order', 'ASC')
-      .skip(skip)
-      .take(perPage);
-
-    if (query.search) {
-      qb.andWhere(
-        '(LOWER(product.name) LIKE LOWER(:search) OR LOWER(product.code) LIKE LOWER(:search) OR LOWER(brand.name) LIKE LOWER(:search) OR LOWER(category.name) LIKE LOWER(:search))',
-        { search: `%${query.search}%` },
-      );
-    }
-    if (query.categoryId) {
-      qb.andWhere('category.id = :categoryId', { categoryId: query.categoryId });
-    }
-    if (query.brandId) {
-      qb.andWhere('product.brandId = :brandId', { brandId: query.brandId });
-    }
-    if (query.taxTypeId) {
-      qb.andWhere('product.taxTypeId = :taxTypeId', { taxTypeId: query.taxTypeId });
-    }
-    if (query.unitOfMeasureId) {
-      qb.andWhere('unitOfMeasure.id = :unitOfMeasureId', { unitOfMeasureId: query.unitOfMeasureId });
-    }
-    if (query.colorId) {
-      qb.andWhere('color.id = :colorId', { colorId: query.colorId });
-    }
-    if (query.isPromotion !== undefined) {
-      qb.andWhere('product.isPromotion = :isPromotion', { isPromotion: query.isPromotion });
-    }
-
-    const [items, itemCount] = await qb.getManyAndCount();
-    const pageMeta = new PageMetaDto({ itemCount, pageOptionsDto: query });
-    return new ResponsePaginationDto(items, pageMeta);
+      .getMany();
   }
 
   async findCalculadora(): Promise<Product[]> {
